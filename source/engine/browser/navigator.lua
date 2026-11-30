@@ -322,12 +322,15 @@ local function navigator_mode(node, direction)
 end
 
 --! @brief Farthest node behind current that filter accepts, where a wrap lands.
+--! @details Bounded by the focus list: zero-sized nodes on the same edge are
+--!   behind each other, so an unbounded walk could bounce between them.
 local function wrap_candidate(self, current, direction, filter)
-    local last, probe = nil, current
-    repeat
-        probe = best_directional_candidate(self, probe, OPPOSITE[direction], filter)
-        last = probe or last
-    until not probe
+    local last = nil
+    for _ = 1, #self.focus_list do
+        local probe = best_directional_candidate(self, last or current, OPPOSITE[direction], filter)
+        if not probe then break end
+        last = probe
+    end
     return last
 end
 

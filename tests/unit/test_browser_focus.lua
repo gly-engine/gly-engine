@@ -166,4 +166,41 @@ function test_focus_down_does_not_wrap_with_wrap_top()
     assert(self.focus_current ~= keys[1], 'wrap-top must not wrap down')
 end
 
+function test_focus_up_wraps_to_scrolled_out_last_item()
+    local root = { config = {}, data = {} }
+    local self = dom.node_begin(root, 400, 200)
+    local grid = { config = { cols = 1, rows = 5, navigator = nav.navigator_modes({ 'wrap' }) }, data = {}, callbacks = {} }
+    dom.node_add(self, grid, { parent = root })
+    self.scroll_registry[grid] = { mode = 'shift', dir = 'row', cols = 1, rows = 2, index = 0 }
+    local items = {}
+    for i = 1, 5 do
+        items[i] = add_focusable(self, grid, 0, (i - 1) * 100)
+        items[i].config._scroll_clipped = i > 2
+    end
+    local std = { ui = {} }
+    ui.install(std, { dom = self })
+    self.focus_current = items[1]
+    std.ui.focus('up')
+    assert(self.focus_current == items[5], 'wrap in a scroll grid must reach the last item even when it is scrolled out')
+    assert(self.scroll_registry[grid].index == 3, 'the grid must scroll to the last item')
+end
+
+function test_wrap_walk_ends_on_zero_sized_nodes()
+    local root = { config = {}, data = {} }
+    local self = dom.node_begin(root, 400, 400)
+    local grid = { config = {}, data = {}, callbacks = {} }
+    dom.node_add(self, grid, { parent = root })
+    grid.config.navigator = nav.navigator_modes({ 'wrap' })
+    local key = add_focusable(self, grid, 100, 0)
+    for _ = 1, 2 do
+        local flat = add_focusable(self, grid, 0, 0)
+        flat.data.width = 0
+    end
+    local std = { ui = {} }
+    ui.install(std, { dom = self })
+    self.focus_current = key
+    std.ui.focus('right')
+    assert(self.focus_current ~= key, 'wrap must land on a zero-sized node instead of looping')
+end
+
 test.unit(_G)
