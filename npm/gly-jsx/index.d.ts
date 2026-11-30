@@ -3,6 +3,9 @@ type CSSUnit = `${number}px` | `${number}%` | `${number}vw` | `${number}vh` | nu
 
 type FocusState = '' | ':focus';
 
+type NavigatorMode = 'escape' | 'stop' | 'wrap';
+type NavigatorOption = NavigatorMode | `${NavigatorMode}-${'top' | 'bottom' | 'left' | 'right'}`;
+
 // span and z-index are structural style props: applying a class via
 // `style="name"` (or addStyle) drives the node's grid span and draw z-order.
 // A declaring style overrides the element's own inline span; z is style-only.
@@ -43,7 +46,7 @@ declare namespace JSX {
       style?: string,
       dir?: 'row' | 'col',
       scroll?: 'shift' | 'page' | 'peek',
-      option?: { navigator?: { wrap?: 'left' | 'right' | ('left' | 'right')[] } },
+      option?: { navigator?: NavigatorOption[] },
       children?: JSX.Children
     };
 

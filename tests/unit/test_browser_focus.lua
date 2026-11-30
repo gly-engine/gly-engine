@@ -1,6 +1,7 @@
 local dom  = require('source/engine/browser/dom')
 local ss   = require('source/engine/browser/stylesheet')
 local ui   = require('source/engine/browser/ui')
+local nav  = require('source/engine/browser/navigator')
 local test = require('tests/framework/microtest')
 
 -- ─── fixture: root with 3 horizontal focusable children (A, B[.modal], C) ────
@@ -77,52 +78,92 @@ function test_focus_right_plain_at_boundary_keeps_current()
     assert(result.node == c, 'must stay on C')
 end
 
-local function make_wrap_grid(wrap)
+local function add_focusable(self, parent, x, y)
+    local node = { config = {}, data = {}, callbacks = {} }
+    dom.node_add(self, node, { parent = parent, focusable = true })
+    node.config.offset_x, node.config.offset_y = x, y
+    node.data.width, node.data.height = 100, 100
+    return node
+end
+
+-- grid with three keys stacked at x=0, and outside nodes to its right: one
+-- sharing the first key's row (optional) and one below every row.
+local function make_navigator_grid(option, with_same_row)
     local root = { config = {}, data = {} }
-    local self = dom.node_begin(root, 400, 400)
+    local self = dom.node_begin(root, 400, 500)
 
     local grid = { config = {}, data = {}, callbacks = {} }
     dom.node_add(self, grid, { parent = root })
-    grid.config.navigator = wrap and { wrap = wrap }
+    grid.config.navigator = option and nav.navigator_modes(option)
 
-    local key = { config = {}, data = {}, callbacks = {} }
-    dom.node_add(self, key, { parent = grid, focusable = true })
-    key.config.offset_x, key.config.offset_y = 0, 0
-    key.data.width, key.data.height = 100, 100
-
-    local button = { config = {}, data = {}, callbacks = {} }
-    dom.node_add(self, button, { parent = root, focusable = true })
-    button.config.offset_x, button.config.offset_y = 200, 250
-    button.data.width, button.data.height = 100, 100
+    local keys = { add_focusable(self, grid, 0, 0), add_focusable(self, grid, 0, 100), add_focusable(self, grid, 0, 200) }
+    local same_row = with_same_row and add_focusable(self, root, 200, 0)
+    local off_row = add_focusable(self, root, 200, 350)
 
     local std = { ui = {} }
     ui.install(std, { dom = self })
-    self.focus_current = key
-    return std, self, key, button
+    self.focus_current = keys[1]
+    return std, self, keys, off_row, same_row
 end
 
-function test_focus_right_off_row_stays_without_wrap()
-    local std, self, key = make_wrap_grid(nil)
-    std.ui.focus('right')
-    assert(self.focus_current == key, 'off-row node must not be reached without wrap')
+function test_navigator_modes_later_entries_override_earlier_ones()
+    local modes = nav.navigator_modes({ 'wrap', 'escape-left', 'stop-top' })
+    assert(modes.up == 'stop' and modes.down == 'wrap' and modes.left == 'escape' and modes.right == 'wrap')
 end
 
-function test_focus_right_off_row_reaches_with_grid_wrap()
-    local std, self, _, button = make_wrap_grid('right')
-    std.ui.focus('right')
-    assert(self.focus_current == button, 'wrap right must reach the off-row node')
+function test_navigator_modes_rejects_unknown_entries()
+    assert(not pcall(nav.navigator_modes, { 'jump-left' }), 'unknown mode must raise')
+    assert(not pcall(nav.navigator_modes, { 'wrap-middle' }), 'unknown side must raise')
 end
 
-function test_focus_right_off_row_reaches_with_grid_wrap_list()
-    local std, self, _, button = make_wrap_grid({ 'left', 'right' })
+function test_focus_right_off_row_stays_without_option()
+    local std, self, keys = make_navigator_grid(nil)
     std.ui.focus('right')
-    assert(self.focus_current == button, 'wrap list with right must reach the off-row node')
+    assert(self.focus_current == keys[1], 'off-row node must not be reached without escape')
 end
 
-function test_focus_right_off_row_stays_with_grid_wrap_left()
-    local std, self, key = make_wrap_grid('left')
+function test_focus_right_off_row_reaches_with_escape_right()
+    local std, self, _, off_row = make_navigator_grid({ 'escape-right' })
     std.ui.focus('right')
-    assert(self.focus_current == key, 'wrap left must not free the right direction')
+    assert(self.focus_current == off_row, 'escape-right must reach the off-row node')
+end
+
+function test_focus_right_off_row_stays_with_escape_left()
+    local std, self, keys = make_navigator_grid({ 'escape-left' })
+    std.ui.focus('right')
+    assert(self.focus_current == keys[1], 'escape-left must not free the right direction')
+end
+
+function test_focus_right_stays_inside_grid_with_stop_right()
+    local std, self, keys = make_navigator_grid({ 'stop-right' }, true)
+    std.ui.focus('right')
+    assert(self.focus_current == keys[1], 'stop-right must not leave the grid')
+end
+
+function test_focus_right_stop_overrides_earlier_escape()
+    local std, self, keys = make_navigator_grid({ 'escape', 'stop-right' })
+    std.ui.focus('right')
+    assert(self.focus_current == keys[1], 'a later stop-right must win over escape')
+end
+
+function test_focus_down_wraps_from_last_to_first()
+    local std, self, keys = make_navigator_grid({ 'wrap' })
+    self.focus_current = keys[3]
+    std.ui.focus('down')
+    assert(self.focus_current == keys[1], 'wrap must go from the last key to the first')
+end
+
+function test_focus_up_wraps_from_first_to_last()
+    local std, self, keys = make_navigator_grid({ 'wrap-top' })
+    std.ui.focus('up')
+    assert(self.focus_current == keys[3], 'wrap-top must go from the first key to the last')
+end
+
+function test_focus_down_does_not_wrap_with_wrap_top()
+    local std, self, keys = make_navigator_grid({ 'wrap-top' })
+    self.focus_current = keys[3]
+    std.ui.focus('down')
+    assert(self.focus_current ~= keys[1], 'wrap-top must not wrap down')
 end
 
 test.unit(_G)

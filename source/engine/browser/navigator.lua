@@ -280,23 +280,61 @@ end
 
 local function accept_all() return true end
 
-local function wraps(node, direction)
+local NAVIGATOR_SIDES = {
+    [''] = { 'up', 'down', 'left', 'right' },
+    top = { 'up' }, bottom = { 'down' }, left = { 'left' }, right = { 'right' },
+}
+
+local NAVIGATOR_MODES = { escape = true, stop = true, wrap = true }
+
+local OPPOSITE = { up = 'down', down = 'up', left = 'right', right = 'left' }
+
+--! @brief Resolve a grid navigator option list into one mode per direction.
+--! @details Entries are 'mode' or 'mode-side', read in order: a later entry
+--!   overrides an earlier one for the directions it names, so
+--!   {'wrap', 'escape-left'} wraps up/down/right and escapes left.
+--! @param list table  e.g. {'wrap', 'escape-left', 'stop-top'}
+--! @return table  direction -> 'escape'|'stop'|'wrap'
+local function navigator_modes(list)
+    local modes = {}
+    for _, entry in ipairs(list) do
+        local mode, side = entry:match('^(%a+)%-?(%a*)$')
+        local directions = NAVIGATOR_SIDES[side or '']
+        if not NAVIGATOR_MODES[mode] or not directions then
+            error('[error] invalid grid navigator option: ' .. tostring(entry))
+        end
+        for _, direction in ipairs(directions) do
+            modes[direction] = mode
+        end
+    end
+    return modes
+end
+
+--! @brief Nearest ancestor grid that sets a navigator mode for direction.
+--! @return string|nil, table|nil  the mode and the grid that set it
+local function navigator_mode(node, direction)
     local parent = node.config.parent
     while parent do
-        local wrap = parent.config.navigator and parent.config.navigator.wrap
-        if wrap then
-            if type(wrap) == 'string' then return wrap == direction end
-            for _, side in ipairs(wrap) do
-                if side == direction then return true end
-            end
-            return false
-        end
+        local mode = parent.config.navigator and parent.config.navigator[direction]
+        if mode then return mode, parent end
         parent = parent.config.parent
     end
-    return false
+end
+
+--! @brief Farthest node behind current that filter accepts, where a wrap lands.
+local function wrap_candidate(self, current, direction, filter)
+    local last, probe = nil, current
+    repeat
+        probe = best_directional_candidate(self, probe, OPPOSITE[direction], filter)
+        last = probe or last
+    until not probe
+    return last
 end
 
 --! @brief Find best focus candidate in a given direction using position scoring.
+--! @details The nearest grid with a navigator mode for direction can make the
+--!   move escape its row when nothing shares it, stop at the grid edge, or
+--!   wrap around to the grid's other end.
 --! @param self engine.dom
 --! @param current table  currently focused node
 --! @param direction string  'up'|'down'|'left'|'right'
@@ -304,8 +342,12 @@ end
 --! @return table|nil  the newly focused node, or nil if none matched
 local function focus_navigate_spatial(self, current, direction, filter)
     filter = filter or accept_all
-    local best_node = best_directional_candidate(self, current, direction, filter)
-        or (wraps(current, direction) and best_directional_candidate(self, current, direction, filter, true))
+    local mode, group = navigator_mode(current, direction)
+    local inside = (mode == 'stop' or mode == 'wrap') and function(node) return is_descendant(group, node) and filter(node) end
+    local accept = inside or filter
+    local best_node = best_directional_candidate(self, current, direction, accept)
+        or (mode == 'escape' and best_directional_candidate(self, current, direction, accept, true))
+        or (mode == 'wrap' and wrap_candidate(self, current, direction, accept))
     if not best_node then return nil end
 
     -- entering a scroll grid from outside always lands on its first focusable
@@ -407,6 +449,10 @@ local function step_grid_index(self, grid_node, current, direction)
         next_idx = (vindex % total) + 1
     end
 
+    if cfg.navigator and cfg.navigator[direction] == 'wrap' then
+        next_idx = (next_idx - 1) % total + 1
+    end
+
     if next_idx < 1 or next_idx > total then return nil end
     return find_focusable(childs[next_idx])
 end
@@ -458,8 +504,9 @@ local function focus_navigate(self, direction, filter)
     local current = self.focus_current
     if not current then return nil end
 
+    local mode, group = navigator_mode(current, direction)
     local scroll_parent = find_scroll_parent(self, current)
-    while scroll_parent do
+    while scroll_parent and ((mode ~= 'stop' and mode ~= 'wrap') or is_descendant(group, scroll_parent)) do
         local next_node = focus_navigate_grid(self, scroll_parent, current, direction, filter)
         if next_node then
             return set_focus(self, next_node)
@@ -503,6 +550,7 @@ local P = {
     find_focusable         = find_focusable,
     find_first             = find_first,
     is_descendant          = is_descendant,
+    navigator_modes        = navigator_modes,
     is_focused             = is_focused,
     press                  = press,
 }
