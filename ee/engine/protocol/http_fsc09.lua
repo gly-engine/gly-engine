@@ -24,7 +24,7 @@ local function handler(self)
     local session = tonumber(tostring(self):match("0x(%x+)$"), 16)
     local allow_body = self.method ~= 'GET' and self.method ~= 'HEAD'
     local method = string.lower(self.method)
-    local body = allow_body and self.body
+    local body = allow_body and self.body_content or nil
     local headers = self.header_dict
 
     if not headers['User-Agent'] then

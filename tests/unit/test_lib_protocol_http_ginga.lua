@@ -65,7 +65,7 @@ function test_http_get_200()
         speed='',
         method='GET',
         body_content='',
-        url='http://pudim.com.br',
+        url='http://meu-pudim.com.br',
         set = function(key, value)
             response[key] = value
         end,
@@ -79,7 +79,7 @@ function test_http_get_200()
     application.internal.event_loop[1]({
         class='tcp',
         type='connect',
-        host='pudim.com.br',
+        host='meu-pudim.com.br',
         connection=1
     })
     application.internal.event_loop[1]({
@@ -105,6 +105,53 @@ function test_http_get_200()
     assert(response.status == 200)
     assert(response.body == 'eu amo pudim!')
     assert(response.error == nil)
+end
+
+local function receive()
+    http_reset().http.dns_state = 2
+    local response = {}
+    http_handler({
+        speed = '', method = 'GET', body_content = '', url = 'http://example.com',
+        set = function(key, value) response[key] = value end,
+        promise = function() end,
+        resolve = function() response.done = true end
+    })
+    event.loop()
+    event.ginga({class = 'tcp', type = 'connect', host = 'example.com', connection = 1})
+    return response, function(value)
+        event.ginga({class = 'tcp', type = 'data', connection = 1, value = value})
+    end
+end
+
+function test_http_chunked_body()
+    local response, send = receive()
+    send('HTTP/1.1 200 OK\r\nTransfer-Encoding: Chunked\r\n\r\n3;tag=a\r\nab')
+    assert(not response.done)
+    send('c\r\nA\r\n0123456789\r\n0\r\nTrailer: value\r\n')
+    assert(not response.done)
+    send('\r\n')
+    assert(response.ok and response.body == 'abc0123456789')
+end
+
+function test_http_bad_chunk()
+    local response, send = receive()
+    send('HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nZ\r\n')
+    assert(response.done and not response.ok and response.error)
+end
+
+function test_http_incomplete_chunk()
+    local response, send = receive()
+    send('HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\na')
+    event.ginga({class = 'tcp', type = 'disconnect', connection = 1})
+    assert(response.done and not response.ok and response.error)
+end
+
+function test_http_final_bytes()
+    local response, send = receive()
+    send('HTTP/1.1 200 OK\r\ncontent-length: 4\r\n\r\nab')
+    assert(not response.done)
+    send('cd')
+    assert(response.ok and response.body == 'abcd')
 end
 
 function test_http_redirect_300()
@@ -222,7 +269,7 @@ function test_http_simultaneous_requests()
     application.internal.event_loop[1]({
         class='tcp',
         type='data',
-        value='HTTP/1.1 200 OK\r\nContent-Length: 28\r\n\r\namo',
+        value='HTTP/1.1 200 OK\r\nContent-Length: 27\r\n\r\namo',
         connection=2
     })
     application.internal.event_loop[1]({

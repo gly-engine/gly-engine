@@ -141,6 +141,16 @@ function test_http_header()
     assert(request.header_dict['Content-Type'] == 'application/json')
 end
 
+function test_native_request_headers()
+    local callback = require('source/engine/protocol/http_callback').func
+    local request = std.http.post('http://example.com')
+    request:header('Accept', 'text/plain'):header('Content-Type', 'application/json')
+    assert(callback(request, 'get-header-count') == 2)
+    assert(callback(request, 'get-header-name', 2) == 'Content-Type')
+    assert(callback(request, 'get-header-data', 2) == 'application/json')
+    assert(callback(request, 'get-header-data', 'Accept') == 'text/plain')
+end
+
 function test_http_promise()
     local stop_called = false
     zeebo_pipeline.stop = function(self) stop_called = true end

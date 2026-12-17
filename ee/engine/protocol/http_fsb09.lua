@@ -147,9 +147,15 @@ end
 local function http_headers(self)
     self.p_header = self.p_data:sub(1, self.p_header_pos -1)
     self.p_status = tonumber(self.p_header:match('^HTTP/%d.%d (%d+) %w*'))
-    self.p_content_size = tonumber(self.p_header:match('Content%-Length: (%d+)') or 0)
-    
     self.p_parsed_headers = parse_response_headers(self.p_header)
+    if self.method == 'HEAD' or self.p_status == 204 or self.p_status == 304 then
+        self.p_content_size = 0
+    elseif (self.p_parsed_headers['transfer-encoding'] or ''):lower():match('chunked%s*$') then
+        self.p_chunks = {}
+        self.p_chunk_pos = self.p_header_pos + 4
+    else
+        self.p_content_size = tonumber(self.p_parsed_headers['content-length']) or 0
+    end
 end
 --! @endcond
 
@@ -195,10 +201,10 @@ end
 --! @endcond
 
 --! @cond
-local function http_error(self)
+local function http_error(self, reason)
     if self and self.set and self.resolve then
         self.set('ok', false)
-        self.set('error', self.evt and self.evt.error or 'unknown error')
+        self.set('error', reason or self.evt and self.evt.error or 'unknown error')
         self.resolve()
     end
 end
@@ -232,6 +238,28 @@ local function http_data_fast(self)
 end
 --! @endcond
 
+local function read_chunks(self)
+    local data = self.p_data
+    while true do
+        local start = self.p_chunk_pos
+        local line = data:find('\r\n', start, true)
+        if not line then return end
+        local header = data:sub(start, line - 1)
+        local hex = header:match('^(%x+)%s*$') or header:match('^(%x+)%s*;')
+        if not hex or #hex > 8 then return false end
+        local size = tonumber(hex, 16)
+        if size == 0 then
+            if data:find('\r\n\r\n', line, true) then return true end
+            return
+        end
+        local next_line = line + 2 + size
+        if #data < next_line + 1 then return end
+        if data:sub(next_line, next_line + 1) ~= '\r\n' then return false end
+        self.p_chunks[#self.p_chunks + 1] = data:sub(line + 2, next_line - 1)
+        self.p_chunk_pos = next_line + 2
+    end
+end
+
 --! @cond
 local function http_data(self)
     self.p_data = self.p_data..self.evt.value
@@ -247,18 +275,23 @@ local function http_data(self)
         end
     end
 
-    if self.p_header_pos and (#self.p_data - self.p_header_pos) >= self.p_content_size then
-        local evt = self.evt
-        application_internal.http.context.remove(self.evt)
+    if not self.p_header_pos then return end
+    local complete = true
+    if self.p_chunks then
+        complete = read_chunks(self)
+        if complete == nil then return end
+    elseif #self.p_data - self.p_header_pos - 3 < self.p_content_size then
+        return
+    end
+    local evt = self.evt
+    application_internal.http.context.remove(evt)
+    if not complete then
+        http_error(self, 'invalid chunked response')
+    else
         application_internal.http.callbacks.http_resolve(self)
-        ---! @bug LG 2024 not working close contection with ID 0
-        if tostring(evt.connection) ~= '0' then
-            event.post({
-                class      = 'tcp',
-                type       = 'disconnect',
-                connection =  evt.connection,
-            })
-        end
+    end
+    if tostring(evt.connection) ~= '0' then
+        event.post({class = 'tcp', type = 'disconnect', connection = evt.connection})
     end
 end
 --! @endcond
@@ -266,8 +299,10 @@ end
 --! @cond
 local function http_resolve(self)
     local body = ''
-    if self.speed ~= '_fast' then
-        body = self.p_data:sub(self.p_header_pos + 4, #self.p_data)
+    if self.p_chunks then
+        body = table.concat(self.p_chunks)
+    elseif self.speed ~= '_fast' then
+        body = self.p_data:sub(self.p_header_pos + 4)
     end
     self.set('ok', str_http.is_ok(self.p_status))
     self.set('status', self.p_status)
@@ -287,6 +322,8 @@ local function http_clear(self)
     self.p_port = nil
     self.p_status = nil
     self.p_content_size = nil
+    self.p_chunks = nil
+    self.p_chunk_pos = nil
     self.p_header = nil
     self.p_header_pos = nil
     self.p_data = nil
@@ -299,7 +336,7 @@ end
 local function http_handler(self)
     local protocol, location = self.url:match('(%w*)://?(.*)')
     local url, uri = (location or self.url):match('^([^/]+)(.*)$')
-    local host, port_str = url:match("^([%w%.]+)([:0-9]*)$") 
+    local host, port_str = url:match("^([%w%.%-]+)([:0-9]*)$")
     local port = tonumber((port_str and #port_str > 0 and port_str:sub(2, #port_str)) or 80)
 
     self.p_url = url
@@ -440,8 +477,14 @@ end
 --! @short resolve request
 local function event_loop(evt)
     if evt.class ~= 'tcp' then return end
-    if evt.type == 'disconnect' then return end
     local self = application_internal.http.context.pull(evt)
+    if evt.type == 'disconnect' then
+        if self and self.speed == '' then
+            application_internal.http.context.remove(evt)
+            http_error(self, 'incomplete HTTP response')
+        end
+        return
+    end
 
     local value = tostring(evt.value)
     local _debug = evt.type..' '..tostring(evt.host)..' '..tostring(evt.connection)..' '..value:gsub('\n', ''):sub(1, 90)

@@ -16,9 +16,15 @@ module.exports = function (hv) {
             return hv.vm.call('native_callback_http', [id, key, data])
         }
         var method = http('get-method')
+        var count = http('get-header-count')
+        var headers = count ? Object.create(null) : undefined
+        for (var i = 1; i <= count; i++) {
+            headers[http('get-header-name', i)] = http('get-header-data', i)
+        }
         http('async-promise')
         fetch(http('get-fullurl'), {
             method: method,
+            headers: headers,
             body: method === 'GET' || method === 'HEAD' ? null : http('get-body')
         }).then(function (response) {
             http('set-status', response.status)

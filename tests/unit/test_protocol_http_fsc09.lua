@@ -3,9 +3,11 @@ local protocol = require('ee/engine/protocol/http_fsc09')
 
 local callback
 local sessions = {}
+local bodies = {}
 event = {
     post = function(request)
         sessions[request.uri] = request.session
+        bodies[request.uri] = request.body
     end
 }
 
@@ -19,11 +21,12 @@ local std = {
 local engine = {envs = {['ginga.fsc09'] = 'true'}}
 protocol.install(std, engine)
 
-local function request(url, method)
+local function request(url, method, body)
     local response = {}
     local self = {
         url = url,
         method = method or 'GET',
+        body_content = body,
         param_list = {},
         param_dict = {},
         header_dict = {},
@@ -37,6 +40,15 @@ local function request(url, method)
     }
     protocol.handler(self)
     return response, self
+end
+
+function test_fsc09_sends_encoded_body_only_for_writable_methods()
+    local json = '{"city":"Palhoca"}'
+    request('http://post', 'POST', json)
+    request('http://get', 'GET', json)
+    request('http://head', 'HEAD', json)
+    assert(bodies['http://post'] == json)
+    assert(bodies['http://get'] == nil and bodies['http://head'] == nil)
 end
 
 function test_fsc09_isolates_concurrent_responses()
